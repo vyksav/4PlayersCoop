@@ -1,0 +1,41 @@
+# Local game runtime, cache, saves, and logs (never commit)
+LarpCity/
+profile/
+*.log
+probe_status.txt
+overlay.off
+
+# Upstream dependencies (fetch/build separately)
+external/
+larp/
+
+# Build artifacts & local smoke runtime
+probe/build/*
+!probe/build/coop_regression.cpp
+!probe/build/bridge_regression.cpp
+*.obj
+*.pdb
+*.lib
+*.exp
+*.tlog
+*.lastbuildstate
+*.suo
+*.user
+
+# Release archives & local dev helper scripts
+*.zip
+Probar-*.cmd
+Ver-Estado-Clon.*
+COOP-IMPLEMENTATION-PLAN.md
+menu_layout_preview.png
+*.png
+!docs/*.png
+!docs/*.jpg
+!docs/*.jpeg
+!docs/*.webp
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vs/
+.vscode/
