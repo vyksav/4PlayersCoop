@@ -30,12 +30,12 @@
 ## Preview
 
 <div align="center">
-  <img src="docs/GTAVI-Coop-Image1.png" alt="4 Players Co-op Mod — In-Game Preview 1" width="90%">
+  <img src="docs/GTAVI-Coop-Image1.jpg" alt="4 Players Co-op Mod — In-Game Preview 1" width="90%">
   <br><br>
   <table>
     <tr>
-      <td width="50%"><img src="docs/GTAVI-Coop-Image2.png" alt="4 Players Co-op Mod — In-Game Preview 2" width="100%"></td>
-      <td width="50%"><img src="docs/GTAVI-Coop-Image3.png" alt="4 Players Co-op Mod — In-Game Preview 3" width="100%"></td>
+      <td width="50%"><img src="docs/GTAVI-Coop-Image2.jpg" alt="4 Players Co-op Mod — In-Game Preview 2" width="100%"></td>
+      <td width="50%"><img src="docs/GTAVI-Coop-Image3.jpg" alt="4 Players Co-op Mod — In-Game Preview 3" width="100%"></td>
     </tr>
   </table>
 </div>
