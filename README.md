@@ -83,14 +83,16 @@ The **Dynamic Shared Camera**, **per-player input routing**, **auto-aim**, and *
 ## Quick Installation
 
 > **Zero compiling required.** Just drop the release files into your existing LarpCity folder and play.
+>
+> **Compatibility:** This mod was developed and tested with **LarpCity v1.2.4**. Compatibility with newer versions is not guaranteed.
 
 ### Option A — Full Co-op Experience *(Recommended)*
 Includes the **Dynamic Shared Camera** and **exclusive host input routing**.
 
-1. Make sure you already have a working **LarpCity / LARP** setup (with `game-dir.txt` configured via `configure.cmd`).
+1. Make sure you have a working **LarpCity v1.2.4** setup (with `game-dir.txt` configured via `configure.cmd`).
 2. Download **`4PlayersCoop-v1.0-Release.zip`** from the **[Releases](../../releases)** tab.
 3. Extract the ZIP directly into your **LarpCity** folder (next to `game-dir.txt` and `bin/`).
-4. Copy **`larp-coop.exe`** from the extracted files into the **`bin/`** folder in your LARP installation. The launcher checks `bin/larp-coop.exe` first.
+4. **Important:** Move `larp-coop.exe` into the `bin/` folder of your LarpCity installation. Leaving it in the root folder may cause a startup failure (exit code 1).
 5. Double-click **`Play-Coop.cmd`** to launch GTA VI with Co-op enabled.
 
 ### Option B — Plugin Only *(Existing ScriptHook VI Setup)*
