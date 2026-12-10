@@ -40,6 +40,14 @@
   </table>
 </div>
 
+<div align="center">
+  <a href="https://www.youtube.com/watch?v=LuQS2LR_EJQ">
+    <img src="https://i.ytimg.com/vi/LuQS2LR_EJQ/hqdefault.jpg" alt="4 Players Co-op video review" width="480">
+  </a>
+  <br>
+  <a href="https://www.youtube.com/watch?v=LuQS2LR_EJQ">Watch the review on YouTube</a>
+</div>
+
 ---
 
 ## What is 4 Players Co-op?
@@ -82,7 +90,8 @@ Includes the **Dynamic Shared Camera** and **exclusive host input routing**.
 1. Make sure you already have a working **LarpCity / LARP** setup (with `game-dir.txt` configured via `configure.cmd`).
 2. Download **`4PlayersCoop-v1.0-Release.zip`** from the **[Releases](../../releases)** tab.
 3. Extract the ZIP directly into your **LarpCity** folder (next to `game-dir.txt` and `bin/`).
-4. Double-click **`Play-Coop.cmd`** to launch GTA VI with Co-op enabled.
+4. Copy **`larp-coop.exe`** from the extracted files into the **`bin/`** folder in your LARP installation. The launcher checks `bin/larp-coop.exe` first.
+5. Double-click **`Play-Coop.cmd`** to launch GTA VI with Co-op enabled.
 
 ### Option B — Plugin Only *(Existing ScriptHook VI Setup)*
 If you already run ScriptHook VI on your own LARP host:
@@ -137,7 +146,7 @@ Want to play with friends over the internet? You don't need any networking setup
 - **Appearance Borrowing (`[Beta]`):** Reusing a live street NPC (`Clone X -> Change appearance (NPC)`) can cause vehicle ejection/carjacking or ambient AI quirks. **Default Jason clones are recommended for the cleanest experience.**
 - **Story Characters (`[Beta]`):** Characters shown under `Clone X -> Story Characters` depend on your current story progress. In early chapters, only registered characters appear and some (such as Lucia before her wardrobe streams in) may appear without textures.
 - **Intermittent Host/Engine Crashes:** Under LARP, occasional worker-thread crashes (`0xc0000005` in the host image) can occur independently of the mod, especially with 3 active clones during heavy streaming.
-- **Target Build:** Built and verified for GTA VI Xbox Series build `1.0.2.1` (PE timestamp `1794606036`) under LARP + ScriptHook VI.
+- **Target Build:** Built and verified for GTA VI Xbox Series build `1.0.2.1` (PE timestamp `1794606036`) under LARP `1.2.4` + ScriptHook VI.
 
 ---
 
