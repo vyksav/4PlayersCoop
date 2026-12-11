@@ -83,7 +83,8 @@ The **Dynamic Shared Camera**, **per-player input routing**, **auto-aim**, and *
 ## Source and build
 
 - [Source revisions and build instructions](BUILD.md)
-- [LARP patch](patches/larp-v1.2.4-coop.patch), [ScriptHook VI patch](patches/scripthook-vi-coop.patch), and [MinHook patch](patches/minhook-coop.patch)
+- [LARP v1.0.0 release reconstruction](patches/larp-v1.0.0-reconstructed.patch) and [LARP development patch](patches/larp-v1.2.4-coop.patch)
+- [ScriptHook VI patch](patches/scripthook-vi-coop.patch) and [MinHook patch](patches/minhook-coop.patch)
 - [GPL-3.0-or-later](LICENSE) and [third-party licenses and credits](THIRD_PARTY_NOTICES.md)
 
 ## Quick Installation

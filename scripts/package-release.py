@@ -13,7 +13,8 @@ RELEASE_FILES = (
     'Play-Coop.cmd', 'README.md', 'BUILD.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
     'scripts/launch-coop.ps1', 'runtime/shvi/coop.ini',
     'runtime/shvi/natives/1794606036.json',
-    'patches/larp-v1.2.4-coop.patch', 'patches/scripthook-vi-coop.patch',
+    'patches/larp-v1.0.0-reconstructed.patch', 'patches/larp-v1.2.4-coop.patch',
+    'patches/scripthook-vi-coop.patch',
     'patches/minhook-coop.patch',
 )
 SOURCE_FILES = (

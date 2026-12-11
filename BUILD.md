@@ -2,9 +2,9 @@
 
 ## Source and binary provenance
 
-This repository contains the co-op source recovered and packaged on December 10, 2026. Rebuilds verified the code in `shvi_core.dll` and `story_probe.asi` from the [v1.0.0 download](https://github.com/vyksav/4PlayersCoop/releases/tag/v1.0.0), with the build metadata differences documented below. The exact historical `larp-coop.exe` source is still unverified. The LARP patch describes the recovered development tree. The paired source and binary archives are for a new build from the patches below.
+The [v1.0.0 download](https://github.com/vyksav/4PlayersCoop/releases/tag/v1.0.0) and the development build use two revisions of the LARP changes. Choose the patch for the build you want to audit. The ScriptHook VI and MinHook patches below are shared by both builds.
 
-- **`larp-coop.exe`** is based on [LarpCity v1.2.4](https://github.com/larpcity/larp/releases/tag/v1.2.4), upstream branch `release/v1.2.4`, commit [`00af3db58c7dd218888584cac1f94c7232286f49`](https://github.com/larpcity/larp/commit/00af3db58c7dd218888584cac1f94c7232286f49). The [LARP patch](patches/larp-v1.2.4-coop.patch) adds the hosted ScriptHook startup and co-op GameInput routing, including the new Rust modules. Review the host and input changes independently when porting to a different LARP fork. The patch is validated against the base above. Funk LARP compatibility is unverified.
+- **`larp-coop.exe`** is based on [LarpCity v1.2.4](https://github.com/larpcity/larp/releases/tag/v1.2.4), upstream branch `release/v1.2.4`, commit [`00af3db58c7dd218888584cac1f94c7232286f49`](https://github.com/larpcity/larp/commit/00af3db58c7dd218888584cac1f94c7232286f49). The [v1.0.0 reconstructed patch](patches/larp-v1.0.0-reconstructed.patch) contains the hosted ScriptHook startup and the historical GameInput changes. The [development patch](patches/larp-v1.2.4-coop.patch) includes the later device-routing and mouse changes. Both patches apply to the upstream commit above. Review the host and input changes independently when porting to a different LARP fork. Funk LARP compatibility is unverified.
 - **`shvi_core.dll`** is based on [`modpapi/scripthook-vi` 0.1.0](https://github.com/modpapi/scripthook-vi/commit/78032d49a1e67941f370962707bb324670f82ca1), commit `78032d49a1e67941f370962707bb324670f82ca1`. The [ScriptHook VI patch](patches/scripthook-vi-coop.patch) contains the Story Mode tick change, the camera-only profile used for the historical core, and the modified `trainer.hpp` required by the plugin. The separate [MinHook patch](patches/minhook-coop.patch) applies the historical trampoline change. The later `VI_COOP_REQUEST_PED_OWNER` bridge was excluded from the patched core.
 - **`story_probe.asi`** is built from `probe/` using the patched ScriptHook VI SDK and trainer. The rebuilt ASI differs from the historical file only in the COFF and PE debug-directory timestamps.
 
@@ -18,13 +18,14 @@ See the [project license](LICENSE) and [third-party licenses and credits](THIRD_
 
 ## Obtain the source
 
-For a packaged build, download `4PlayersCoop-<version>-Corresponding-Source.zip` from the same release page as the matching Windows ZIP and extract it. It contains the patched trees, their patches and the locked Cargo sources. In PowerShell, change to the extracted root and set `$work = (Get-Location).Path`. Continue with [Compile](#compile).
+For a packaged build, extract its source ZIP. The `4PlayersCoop-v1.0.0-Reconstructed-Source.zip` archive contains the historical LARP reconstruction. A `4PlayersCoop-<version>-Corresponding-Source.zip` archive contains the source for its matching Windows ZIP. Both formats include the prepatched trees and locked Cargo sources. In PowerShell, change to the extracted root, set `$work = (Get-Location).Path` and continue with [Compile](#compile).
 
-When building from a repository checkout, run the following from the checkout root to make a clean source stage. Each fetch selects one exact commit. The SDK and its dependencies can also be obtained from GitHub source archives at these commits.
+When building from a repository checkout, run the following from the checkout root to make a clean source stage. Set `$larpPatch` to `larp-v1.0.0-reconstructed.patch` and use a fresh `$work` directory for the historical build. Each fetch selects one exact commit. The SDK and its dependencies can also be obtained from GitHub source archives at these commits.
 
 ```powershell
 $work = Join-Path (Get-Location).Path 'probe/build/release-work'
 $patches = (Resolve-Path patches).Path
+$larpPatch = 'larp-v1.2.4-coop.patch'
 New-Item -ItemType Directory -Path "$work/source" -Force | Out-Null
 
 function Get-PinnedSource($name, $repository, $commit) {
@@ -47,7 +48,7 @@ Get-PinnedSource zycore zyantific/zycore-c 0b2432ced0884fd152b471d97ecf0258ff4d8
 Get-PinnedSource zydis zyantific/zydis a2278f1d254e492f6a6b39f6cb5d1f5d515659dc
 
 $patchFiles = @{
-    'larp' = 'larp-v1.2.4-coop.patch'
+    'larp' = $larpPatch
     'scripthook-vi' = 'scripthook-vi-coop.patch'
     'minhook' = 'minhook-coop.patch'
 }
@@ -150,7 +151,9 @@ To compare against a downloaded ZIP, extract it into a separate empty directory 
 
 An equal SHA-256 verifies byte identity. Differences can come from source changes, compiler and linker versions, timestamps and build paths. Use the patches, recorded toolchain and the hashes for the specific release when auditing a build.
 
-For the rebuilt core and plugin, a byte comparison against v1.0.0 found identical executable code. The core's differences were limited to the COFF and PE debug-directory timestamps and two MSVC anonymous-namespace identifiers in RTTI names. The ASI's differences were limited to the two timestamps. Neither rebuild has the raw v1.0.0 SHA-256. The LARP rebuild includes development changes whose historical correspondence is unverified.
+The historical LARP patch was reconstructed from the recorded source edits and build steps that produced the locally preserved copy of the released EXE. A later repository status recorded the same four modified or added Rust files. The patch applies to the pinned base and successfully built with `cargo +1.98.1 build --locked --offline --release -p larp`. The rebuilt EXE's SHA-256 was `11e399e8c69cba9ce3ba884e72986782f9c94aa36019a1c526d6efbc3b98bc7f`. It differs from the published hash, so byte-for-byte reproducibility remains unverified.
+
+For the rebuilt core and plugin, a byte comparison against v1.0.0 found identical executable code. The core's differences were limited to the COFF and PE debug-directory timestamps and two MSVC anonymous-namespace identifiers in RTTI names. The ASI's differences were limited to the two timestamps. Neither rebuild has the raw v1.0.0 SHA-256.
 
 For the verification above, the COFF `TimeDateStamp` and each debug-directory `TimeDateStamp` were zeroed in memory. For the core only, the eight lowercase hexadecimal digits in MSVC RTTI identifiers of the form `?A0x........@shvi@@` were also replaced with zeros. The normalized SHA-256 matched between the historical file and the rebuild in both cases.
 
