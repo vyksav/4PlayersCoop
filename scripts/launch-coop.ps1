@@ -1,23 +1,24 @@
 param(
     [switch]$Intro,
     [switch]$SeriesS,
-    [switch]$Demo
+    [switch]$Demo,
+    [switch]$Amd
 )
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 $larpDir = Join-Path $root 'LarpCity'
-if (-not (Test-Path -LiteralPath $larpDir -PathType Container)) {
+if ($Amd -or -not (Test-Path -LiteralPath $larpDir -PathType Container)) {
     # Allow dropping Play-Coop.cmd + scripts/ + runtime/ directly inside an existing LarpCity folder
     $larpDir = $root
 }
 
 $bin = Join-Path $larpDir 'bin'
-$runtime = Join-Path $root 'runtime'
+$runtime = Join-Path $root $(if ($Amd) { 'runtime-coop-amd' } else { 'runtime' })
 $shvi = Join-Path $runtime 'shvi'
-$profile = Join-Path $root 'profile'
-$coopExe = Join-Path $bin 'larp-coop.exe'
-if (-not (Test-Path -LiteralPath $coopExe -PathType Leaf)) {
+$profile = Join-Path $root $(if ($Amd) { 'profile-coop-amd' } else { 'profile' })
+$coopExe = Join-Path $bin $(if ($Amd) { 'larp-coop-amd.exe' } else { 'larp-coop.exe' })
+if (-not $Amd -and -not (Test-Path -LiteralPath $coopExe -PathType Leaf)) {
     $coopExe = Join-Path $root 'larp-coop.exe'
 }
 
@@ -39,6 +40,10 @@ if (-not (Test-Path -LiteralPath $title -PathType Leaf)) {
 
 $ini = Join-Path $larpDir 'options.ini'
 $opt = @{ frame_rate = '60'; stream_budget = 'default' }
+if ($Amd) {
+    . (Join-Path $PSScriptRoot 'amd-options.ps1')
+    $opt = Get-AmdOptions
+}
 if (Test-Path -LiteralPath $ini -PathType Leaf) {
     foreach ($line in Get-Content -LiteralPath $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -50,15 +55,18 @@ if (Test-Path -LiteralPath $ini -PathType Leaf) {
 }
 
 Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
-$env:LARP_CACHE_DIR = Join-Path $larpDir 'cache'
+$env:LARP_CACHE_DIR = Join-Path $larpDir $(if ($Amd) { 'cache-coop-amd' } else { 'cache' })
 $env:LARP_DATA_DIR = Join-Path $profile 'data'
-$env:LARP_FRAME_RATE = $opt['frame_rate']
+if ($opt['frame_rate'] -ne 'default') { $env:LARP_FRAME_RATE = $opt['frame_rate'] }
 $env:LARP_DLSS_PATH = Join-Path $bin 'dlss'
 $env:LARP_FSR_PATH = Join-Path $bin 'fsr'
 $env:LARP_DS_TRIGGERS = '1'
 $env:LARP_PROMPTS = 'auto'
 $env:LARP_NO_MODS = '1'
 $env:LARP_CONTROLS = 'pad'
+if ($Amd) {
+    Set-AmdOptions $opt $bin $SeriesS
+}
 if ($Demo) {
     $env:LARP_COOP_DEMO = '1'
     $env:LARP_COOP_DEMO_REDIRECT = '0'

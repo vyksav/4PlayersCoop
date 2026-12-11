@@ -9,6 +9,7 @@
 - **NVIDIA Image Scaling**, NVIDIA Corporation and affiliates, under MIT. See [license](licenses/NIS-MIT.txt).
 - **Rust dependencies** are pinned by the upstream `Cargo.lock`. Examples include `iced-x86` (MIT), `mimalloc` and `libmimalloc-sys` (MIT), `opus-pure` (BSD-3-Clause), `zlib-rs` (Zlib), and crates with MIT, Apache-2.0, Unicode-3.0, CC0, MIT-0 or Unlicense terms or options. The build source bundle includes the pinned crates, their manifests and license files. The binary distribution includes their notices and license texts under `licenses/rust/`, including notices for build dependencies.
 - **Rust standard library**, from Rust `1.98.1`. See the [toolchain's library copyright and license notices](licenses/Rust-1.98.1-COPYRIGHT-library.html).
+- **AMD host variant.** The separate host builds from [iceboerg00/larp-amd `amd-4.6`](https://github.com/iceboerg00/larp-amd/tree/d9a350dc94b0305226d192ade6d98bbee9133160), under GPL-3.0-or-later. The AMD packages retain the pinned fork's license, README credits, and D3D12 Memory Allocator and NVIDIA Image Scaling notices in `licenses/larp-amd/`. See [AMD.md](AMD.md) for build details.
 
 ## ScriptHook VI
 
