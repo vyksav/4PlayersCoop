@@ -1,0 +1,507 @@
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -18,6 +18,8 @@
+ mod nvprofile;
+ mod pieces;
+ mod run;
++#[cfg(windows)]
++mod scripthook_host;
+ mod shader;
+ mod subrender;
+ mod translate;
+diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
+--- a/apps/larp/src/run.rs
++++ b/apps/larp/src/run.rs
+@@ -278,6 +278,13 @@
+     larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
+         late.load(file, show).map_err(|e| format!("{e:#}"))
+     }));
++    #[cfg(windows)]
++    crate::scripthook_host::start(
++        title_dir,
++        image.base(),
++        u64::from(image.info().size_of_image),
++        image.info().timestamp,
++    );
+     // SAFETY: imports are bound; from here on we run title code.
+     let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
+     let code = main
+diff --git a/apps/larp/src/scripthook_host.rs b/apps/larp/src/scripthook_host.rs
+new file mode 100644
+--- /dev/null
++++ b/apps/larp/src/scripthook_host.rs
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++use std::ffi::c_void;
++use std::os::windows::ffi::OsStrExt;
++use std::path::{Path, PathBuf};
++
++const SUPPORTED_TIMESTAMP: u32 = 1_794_606_036;
++const DLL_LOAD_DIR_AND_DEFAULT_DIRS: u32 = 0x1100;
++
++#[repr(C)]
++struct TitleInfo {
++    struct_size: u32,
++    version: u32,
++    image_base: *mut c_void,
++    image_size: u64,
++    exe_path: *const u16,
++}
++
++const _: () = assert!(std::mem::size_of::<TitleInfo>() == 32);
++type HostedStart = unsafe extern "C" fn(*const TitleInfo) -> i32;
++
++#[link(name = "kernel32")]
++unsafe extern "system" {
++    fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
++    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
++    fn FreeLibrary(module: *mut c_void) -> i32;
++}
++
++fn folder() -> std::io::Result<PathBuf> {
++    if let Some(dir) = std::env::var_os("VICTORY_SCRIPTHOOK_DIR").filter(|v| !v.is_empty()) {
++        return PathBuf::from(dir).canonicalize();
++    }
++    let exe = std::env::current_exe()?;
++    exe.with_file_name("..").join("scripthook").canonicalize()
++}
++
++fn wide(path: &Path) -> Vec<u16> {
++    path.as_os_str().encode_wide().chain([0]).collect()
++}
++
++/// Start the locally installed trainer core once the supported image is mapped
++/// and bound, before the title runs. When disabled, perform no filesystem work.
++pub(crate) fn start(title_dir: &Path, base: usize, size: u64, timestamp: u32) {
++    if std::env::var_os("VICTORY_SCRIPTHOOK").as_deref() != Some("1".as_ref()) {
++        return;
++    }
++    if timestamp != SUPPORTED_TIMESTAMP {
++        eprintln!("ScriptHook VI skipped: unsupported title timestamp {timestamp}.");
++        return;
++    }
++    let paths = || -> std::io::Result<_> {
++        let game = title_dir.canonicalize()?;
++        let root = folder()?;
++        let shvi = root.join("shvi").canonicalize()?;
++        let dll = shvi.join("shvi_core.dll").canonicalize()?;
++        if root.starts_with(&game) || !shvi.starts_with(&root) || !dll.starts_with(&shvi) {
++            return Err(std::io::Error::other(
++                "ScriptHook VI must be outside the game folder",
++            ));
++        }
++        Ok((root, dll))
++    };
++    let (root, dll) = match paths() {
++        Ok(paths) => paths,
++        Err(error) => {
++            eprintln!("ScriptHook VI skipped: {error}.");
++            return;
++        }
++    };
++
++    // SAFETY: the absolute path is nul-terminated and all loader arguments are valid.
++    let module = unsafe {
++        LoadLibraryExW(
++            wide(&dll).as_ptr(),
++            std::ptr::null_mut(),
++            DLL_LOAD_DIR_AND_DEFAULT_DIRS,
++        )
++    };
++    if module.is_null() {
++        eprintln!(
++            "ScriptHook VI could not load the local core: {}.",
++            std::io::Error::last_os_error()
++        );
++        return;
++    }
++    // SAFETY: this is a live module and the export name is a C string.
++    let entry = unsafe { GetProcAddress(module, c"victory_on_title_mapped".as_ptr().cast()) };
++    if entry.is_null() {
++        // SAFETY: no exported function has been called and this is our loader reference.
++        unsafe { FreeLibrary(module) };
++        eprintln!("ScriptHook VI skipped: the local core has no hosted startup export.");
++        return;
++    }
++
++    // The fake title path selects the local shvi directory. Keep it for the
++    // life of the process, including any deferred initialization by the core.
++    let path = Box::leak(wide(&root.join("game_scarlett_master.exe")).into_boxed_slice());
++    let info = TitleInfo {
++        struct_size: std::mem::size_of::<TitleInfo>() as u32,
++        version: 1,
++        image_base: base as *mut c_void,
++        image_size: size,
++        exe_path: path.as_ptr(),
++    };
++    // SAFETY: the named export has the published hosted ABI. The caller keeps
++    // the bound image mapped throughout execution. Keep the loaded DLL alive
++    // because hosted startup may have started a worker or installed callbacks.
++    let result = unsafe { std::mem::transmute::<*const c_void, HostedStart>(entry)(&info) };
++    if result == 0 {
++        eprintln!(
++            "ScriptHook VI accepted hosted startup. See the local shvi.log for initialization."
++        );
++    } else {
++        eprintln!(
++            "ScriptHook VI rejected hosted startup with code {result}. Continuing the title."
++        );
++    }
++}
+diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
+--- a/crates/larp-hle/src/modules/gameinput.rs
++++ b/crates/larp-hle/src/modules/gameinput.rs
+@@ -25,6 +25,7 @@
+ use crate::{HleExport, HleModule};
+ 
+ pub mod mouse;
++mod coop_input;
+ mod haptics;
+ mod taps;
+ mod playstation;
+@@ -281,6 +282,13 @@
+ static ACTIVITY: PadActivity = PadActivity::new();
+ 
+ fn maps_keys() -> bool {
++    if let Some(route) = coop_input::route() {
++        return route == coop_input::Route::Keyboard;
++    }
++    default_maps_keys()
++}
++
++fn default_maps_keys() -> bool {
+     ACTIVITY.maps_keys(mouse::controls_mode(), HOST_PAD_USED.load(Ordering::Relaxed), now())
+ }
+ 
+@@ -902,9 +910,10 @@
+         });
+         std::thread::spawn(move || {
+             larp_tracy::thread_name("gameinput: rumble");
++            let mut previous_route = None;
+             loop {
+                 std::thread::sleep(POLL);
+-                hub.rumble();
++                hub.rumble(&mut previous_route);
+             }
+         });
+         hub
+@@ -912,11 +921,23 @@
+ 
+     /// Sets on the host the motor levels the title asked for since the last
+     /// time, the newest per pad.
+-    fn rumble(&self) {
++    fn rumble(&self, previous_route: &mut Option<coop_input::Route>) {
++        let route = coop_input::route();
++        if std::mem::replace(previous_route, route) != route {
++            let mut rumbler = lock(&self.rumbler);
++            for slot in 0..PADS {
++                rumbler(slot, 0, 0);
++            }
++        }
+         for (slot, wanted) in self.rumble.iter().enumerate() {
+             let wanted = wanted.swap(0, Ordering::Relaxed);
+             if wanted & RUMBLE_SET != 0 {
+-                (lock(&self.rumbler))(slot, (wanted >> 16) as u16, wanted as u16);
++                let host_slot = match route {
++                    None => slot,
++                    Some(coop_input::Route::Controller(host_slot)) if slot == 0 => host_slot,
++                    _ => continue,
++                };
++                (lock(&self.rumbler))(host_slot, (wanted >> 16) as u16, wanted as u16);
+             }
+         }
+     }
+@@ -928,7 +949,7 @@
+     /// Reads the host once; device callbacks run on the calling thread.
+     fn poll(&self) {
+         stats::poll_begins();
+-        let (pads, keys) = {
++        let (mut pads, keys, route) = {
+             let asked = Instant::now();
+             let mut source = lock(&self.source);
+             let wait = asked.elapsed();
+@@ -944,15 +965,29 @@
+             let typed = Instant::now();
+             let keys = source.keys();
+             stats::poll_host(wait, typed.elapsed());
+-            (pads, keys)
++            let route = coop_input::exchange(&pads);
++            (pads, keys, route)
+         };
+         #[cfg(feature = "diagnostics")]
+         let keys = record_keys(keys);
+-        let keys = perf_key(keys);
+-        // Neutralise mapped mouse buttons as well as host keys/pads while
+-        // the settings overlay or pipeline prewarm owns input.
+-        let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
+-        let events = self.state().poll(&self.devices, pads, keys, blocked);
++        let mut keys = perf_key(keys);
++        // The demo plugin can temporarily take the controller. Keep the port's
++        // own settings menu on the original input path.
++        static COOP_DEMO: LazyLock<bool> =
++            LazyLock::new(|| std::env::var_os("LARP_COOP_DEMO").as_deref() == Some("1".as_ref()));
++        let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input()
++            || (*COOP_DEMO && std::env::var_os("LARP_COOP_DEMO_REDIRECT").as_deref() == Some("1".as_ref()));
++        if let Some(route) = route {
++            route.apply(&mut pads);
++        }
++        // Keep the port's keyboard shortcuts active while reserving the
++        // keyboard for the co-op plugin during gameplay in pad-only mode.
++        if route.is_some_and(|route| route != coop_input::Route::Keyboard)
++            || (route.is_none() && matches!(mouse::controls_mode(), mouse::ControlsMode::Pad))
++        {
++            keys.clear();
++        }
++        let events = self.state().poll(&self.devices, pads, keys, blocked, route);
+         stats::polled();
+         self.deliver(events);
+     }
+@@ -999,21 +1034,46 @@
+         mut pads: [Option<PadState>; PADS],
+         mut keys: Vec<KeyState>,
+         blocked: bool,
++        route: Option<coop_input::Route>,
+     ) -> Vec<Event> {
+         let now = now();
+         let mut events = std::mem::take(&mut self.pending);
+-        if blocked {
+-            pads = pads.map(|p| p.map(|_| PadState::default()));
+-            keys.clear();
+-        }
+         let any_pad = pads.iter().any(Option::is_some);
+-        let mapped = !blocked && maps_keys();
++        let keyboard_route = route == Some(coop_input::Route::Keyboard);
++        let mapped = !blocked && route.map_or_else(default_maps_keys, |_| keyboard_route);
+         if std::mem::replace(&mut self.mapped, mapped) != mapped {
+             // Relative mouse packets received during the other device's turn
+             // must not all become one turn of the camera on hand-off.
+             mouse::discard_motion();
+         }
+-        let typed = if mapped { fallback(&keys) } else { PadState::default() };
++        let mut typed = if mapped && keyboard_route {
++            mouse::mnk_pad(&keys)
++        } else if mapped {
++            fallback(&keys)
++        } else {
++            PadState::default()
++        };
++        static PASSENGER_ENTER_HELD: std::sync::atomic::AtomicBool =
++            std::sync::atomic::AtomicBool::new(false);
++        let enter_held = pads.iter().flatten().any(|pad| pad.buttons & Y != 0)
++            || (keyboard_route && typed.buttons & Y != 0);
++        let was_held = PASSENGER_ENTER_HELD.swap(enter_held, Ordering::Relaxed);
++        if std::env::var_os("LARP_COOP_PASSENGER_REDIRECT").as_deref() == Some("1".as_ref()) {
++            if enter_held && !was_held && !blocked {
++                // SAFETY: Windows permits environment updates across threads.
++                unsafe { std::env::set_var("LARP_COOP_PASSENGER_REQUEST", "1") };
++            }
++            for pad in pads.iter_mut().flatten() {
++                pad.buttons &= !Y;
++            }
++            if keyboard_route {
++                typed.buttons &= !Y;
++            }
++        }
++        if blocked {
++            pads = pads.map(|p| p.map(|_| PadState::default()));
++            keys.clear();
++        }
+         let capture = mapped && mouse::mouse_captured();
+         let fallback = (!any_pad).then(PadState::default);
+         for (slot, pad) in pads.into_iter().chain([fallback]).enumerate() {
+diff --git a/crates/larp-hle/src/modules/gameinput/coop_input.rs b/crates/larp-hle/src/modules/gameinput/coop_input.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/larp-hle/src/modules/gameinput/coop_input.rs
+@@ -0,0 +1,152 @@
++//! In-process input page shared with the co-op plugin. The host owns the
++//! hardware snapshot and the plugin chooses which source the title sees.
++
++use super::{PADS, PadState};
++use std::sync::LazyLock;
++use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
++
++#[cfg(windows)]
++const ADDRESS: usize = 0x5A52_434F_0000;
++#[cfg(windows)]
++const MAGIC: u32 = 0x504F_4F43;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum Route {
++    Keyboard,
++    Muted,
++    Controller(usize),
++}
++
++impl Route {
++    fn decode(value: u32) -> Option<Self> {
++        match value {
++            1 => Some(Self::Keyboard),
++            2 => Some(Self::Muted),
++            3..=6 => Some(Self::Controller((value - 3) as usize)),
++            _ => None,
++        }
++    }
++
++    pub(super) fn apply(self, pads: &mut [Option<PadState>; PADS]) {
++        let reading = match self {
++            Self::Controller(slot) => pads[slot],
++            Self::Keyboard | Self::Muted => None,
++        };
++        // Preserve the title's device even during a reassignment or disconnect.
++        *pads = [Some(reading.unwrap_or_default()), None, None, None];
++    }
++}
++
++#[repr(C)]
++struct PadReading {
++    buttons_and_sticks: AtomicU64,
++    look: AtomicU32,
++}
++
++#[repr(C)]
++struct Page {
++    magic: AtomicU32,
++    version: AtomicU32,
++    route: AtomicU32,
++    sequence: AtomicU32,
++    connected: AtomicU32,
++    pads: [PadReading; PADS],
++}
++
++const _: () = {
++    assert!(std::mem::size_of::<Page>() == 88);
++    assert!(std::mem::offset_of!(Page, pads) == 24);
++};
++
++static PAGE: LazyLock<Option<&'static Page>> = LazyLock::new(map);
++
++#[cfg(windows)]
++fn map() -> Option<&'static Page> {
++    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
++
++    if std::env::var_os("VICTORY_SCRIPTHOOK").as_deref() != Some("1".as_ref()) {
++        return None;
++    }
++    // SAFETY: the address is a reserved convention shared with the plugin.
++    // VirtualAlloc fails if the address is occupied. The page is kept for
++    // the life of the process and contains only aligned atomic integers.
++    let page = unsafe { VirtualAlloc(ADDRESS as *const _, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
++    if page as usize != ADDRESS {
++        return None;
++    }
++    // SAFETY: the newly committed page is writable and zero-initialized.
++    let page = unsafe { &*page.cast::<Page>() };
++    page.version.store(1, Ordering::Relaxed);
++    page.magic.store(MAGIC, Ordering::Release);
++    Some(page)
++}
++
++#[cfg(not(windows))]
++fn map() -> Option<&'static Page> {
++    None
++}
++
++pub(super) fn route() -> Option<Route> {
++    Route::decode((*PAGE)?.route.load(Ordering::Acquire))
++}
++
++fn pack(pad: PadState) -> (u64, u32) {
++    let stick = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16 as u16;
++    let trigger = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
++    let combined = u64::from(pad.buttons & 0xFFFF)
++        | (u64::from(trigger(pad.left_trigger)) << 16)
++        | (u64::from(trigger(pad.right_trigger)) << 24)
++        | (u64::from(stick(pad.left_x)) << 32)
++        | (u64::from(stick(pad.left_y)) << 48);
++    let look = u32::from(stick(pad.right_x)) | (u32::from(stick(pad.right_y)) << 16);
++    (combined, look)
++}
++
++pub(super) fn exchange(pads: &[Option<PadState>; PADS]) -> Option<Route> {
++    let page = (*PAGE)?;
++    page.sequence.fetch_add(1, Ordering::SeqCst);
++    let mut connected = 0;
++    for (index, pad) in pads.iter().enumerate() {
++        if let Some(pad) = pad {
++            connected |= 1 << index;
++            let (combined, look) = pack(*pad);
++            page.pads[index].buttons_and_sticks.store(combined, Ordering::SeqCst);
++            page.pads[index].look.store(look, Ordering::SeqCst);
++        }
++    }
++    page.connected.store(connected, Ordering::SeqCst);
++    page.sequence.fetch_add(1, Ordering::SeqCst);
++    Route::decode(page.route.load(Ordering::Acquire))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn exposes_only_the_selected_source_on_the_title_slot() {
++        let main = PadState { buttons: 4, ..Default::default() };
++        let other = PadState { buttons: 32, ..Default::default() };
++        let host = [Some(main), None, Some(other), None];
++        let mut pads = host;
++        Route::Controller(2).apply(&mut pads);
++        assert_eq!(pads, [Some(other), None, None, None]);
++        for route in [Route::Keyboard, Route::Muted, Route::Controller(3)] {
++            let mut pads = host;
++            route.apply(&mut pads);
++            assert_eq!(pads, [Some(PadState::default()), None, None, None]);
++        }
++    }
++
++    #[test]
++    fn serializes_the_gamepad_protocol() {
++        let reading = PadState {
++            buttons: 0x1020, left_trigger: 1.0, left_x: -1.0, right_y: 1.0,
++            ..Default::default()
++        };
++        assert_eq!(pack(reading), (0x0000_8001_00ff_1020, 0x7fff_0000));
++        assert_eq!(Route::decode(0), None);
++        assert_eq!(Route::decode(6), Some(Route::Controller(3)));
++        assert_eq!(Route::decode(7), None);
++    }
++}
+diff --git a/crates/larp-hle/src/modules/gameinput/mouse.rs b/crates/larp-hle/src/modules/gameinput/mouse.rs
+--- a/crates/larp-hle/src/modules/gameinput/mouse.rs
++++ b/crates/larp-hle/src/modules/gameinput/mouse.rs
+@@ -58,6 +58,15 @@
+         let _ = store();
+     }
+     MNK_LIVE_ENABLED.load(Ordering::Relaxed)
++}
++
++#[cfg(windows)]
++fn gameplay_mouse_enabled() -> bool {
++    match super::coop_input::route() {
++        Some(super::coop_input::Route::Keyboard) => true,
++        Some(_) => false,
++        None => mnk_enabled(),
++    }
+ }
+ 
+ static RAW_DX: AtomicI32 = AtomicI32::new(0);
+@@ -2057,7 +2066,7 @@
+ #[cfg(windows)]
+ pub fn register_raw_mouse(hwnd: windows_sys::Win32::Foundation::HWND) {
+     use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RegisterRawInputDevices};
+-    if !mnk_enabled() || REGISTERED.swap(true, Ordering::Relaxed) {
++    if !gameplay_mouse_enabled() || REGISTERED.swap(true, Ordering::Relaxed) {
+         return;
+     }
+     let _ = load_config();
+@@ -2183,7 +2192,7 @@
+     };
+     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+ 
+-    if !mnk_enabled() {
++    if !gameplay_mouse_enabled() {
+         if CAPTURED.load(Ordering::Relaxed) {
+             set_capture(hwnd, false);
+         }

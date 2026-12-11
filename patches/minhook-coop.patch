@@ -1,0 +1,21 @@
+diff --git a/src/trampoline.c b/src/trampoline.c
+--- a/src/trampoline.c
++++ b/src/trampoline.c
+@@ -125,9 +125,14 @@
+         ULONG_PTR pOldInst = (ULONG_PTR)ct->pTarget     + oldPos;
+         ULONG_PTR pNewInst = (ULONG_PTR)ct->pTrampoline + newPos;
+ 
+-        copySize = HDE_DISASM((LPVOID)pOldInst, &hs);
+-        if (hs.flags & F_ERROR)
+-            return FALSE;
++        hs.len = 0;
++        copySize = 0;
++        if (oldPos < sizeof(JMP_REL))
++        {
++            copySize = HDE_DISASM((LPVOID)pOldInst, &hs);
++            if (hs.flags & F_ERROR)
++                return FALSE;
++        }
+ 
+         pCopySrc = (LPVOID)pOldInst;
+         if (oldPos >= sizeof(JMP_REL))
