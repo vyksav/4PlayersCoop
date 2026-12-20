@@ -13,7 +13,7 @@ def prepare(root, cache):
     src.mkdir()
     pins = json.loads((root / 'scripts/upstream.json').read_text())
 
-    # 1. VODKA v0.7.3 host source + consolidated co-op patch
+    # 1. VODKA v0.8.1 host source + consolidated co-op patch
     v_repo, v_rev, v_digest = pins['vodka']
     vodka_zip = (cache or root) / 'vodka-upstream.zip'
     if not cache:
@@ -36,7 +36,7 @@ def prepare(root, cache):
             dest.write_bytes(z.read(entry))
 
     apply = ['git', '--git-dir=.git', '--work-tree=.', 'apply', '--no-index']
-    vodka_patch = root / 'patches/vodka-v0.7.3-coop.patch'
+    vodka_patch = root / 'patches/vodka-v0.8.1-coop.patch'
     run(*apply, vodka_patch, cwd=src / 'vodka')
     run(*apply, '--reverse', '--check', vodka_patch, cwd=src / 'vodka')
 
