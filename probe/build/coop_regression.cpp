@@ -1389,10 +1389,10 @@ void test_parked_car_locks() {
 void test_main_menu_layout() {
     using namespace shvi::ui;
     using coop_menu::Operation;
-    const std::array<const char*, 16> labels{
+    const std::array<const char*, 17> labels{
         "P1", "P2", "P3", "P4", "Reunite team", "Dynamic camera", "Health Bars", "Ammo Display",
         "Phone (Dynamic Cam)", "Weapons & pickups", "Friendly Fire", "Infinite Ammo", "P2-P4 Revive",
-        "Appearance borrowing", "Testing", "Menu shortcut"};
+        "P2-P4 Classic Walk", "Appearance borrowing", "Testing", "Menu shortcut"};
     for (int clones = 0; clones <= 3; ++clones) {
         coop_menu::View view{};
         view.hasClones = clones != 0;
@@ -1401,14 +1401,14 @@ void test_main_menu_layout() {
         coop_menu::Menu menu;
         menu.Update(view);
         menu.Handle(Action::Open);
-        const int total = clones ? 16 : 14;
+        const int total = clones ? 17 : 15;
         auto checkPosition = [&](int n) {
             const auto layout = menu.Layout();
             const auto count = std::to_string(n) + " / " + std::to_string(total);
             expect(std::any_of(layout.begin(), layout.end(), [&](const auto& cmd) { return cmd.text == count; }),
                    "Root counter must track selectable rows only.");
             constexpr const char* headings[]{"P L A Y E R S", "D I S P L A Y", "G A M E P L A Y", "A D V A N C E D"};
-            constexpr int starts[]{0, 5, 9, 13};
+            constexpr int starts[]{0, 5, 9, 14};
             int captions = 0, segments = 0, individual = 0;
             bool footer = false;
             for (const auto& cmd : layout) {
@@ -1426,11 +1426,11 @@ void test_main_menu_layout() {
                 if (cmd.color != Color{255, 255, 255, 76}) continue;
                 const int group = segments / 2;
                 expect(group < 4 && cmd.w > 0 && std::abs(cmd.h - 0.0018f) < 0.000001f &&
-                       std::abs(cmd.y + cmd.h / 2 - (0.180f + starts[group] * (.444f / 16) + group * 0.018f)) < 0.00001f,
+                       std::abs(cmd.y + cmd.h / 2 - (0.180f + starts[group] * (.444f / 17) + group * 0.018f)) < 0.00001f,
                        "Split dividers must precede the correct rows.");
                 ++segments;
             }
-            expect(individual >= 10 && individual <= 12, "Only selection may hide individual dividers.");
+            expect(individual >= 11 && individual <= 13, "Only selection may hide individual dividers.");
             expect(captions == 4 && segments == 8 && footer, "Headings must fit inside the original list height.");
         };
         if (clones) {
@@ -1452,15 +1452,16 @@ void test_main_menu_layout() {
             if (!clones && (i == 4 || i == 5)) continue;
             checkPosition(++position);
             const auto command = menu.Handle(keys.Map(vk::Return));
-            if (i == 4 || i == 5 || i == 6 || i == 7 || i == 8 || i == 10 || i == 11 || i == 12 || i == 15) {
+            if (i == 4 || i == 5 || i == 6 || i == 7 || i == 8 || i == 10 || i == 11 || i == 12 || i == 13 || i == 16) {
                 const auto expected = i == 4 ? Operation::Reunite : i == 5 ? Operation::Camera :
                     i == 6 ? Operation::CycleHealthBars : i == 7 ? Operation::ToggleAmmoDisplay :
                     i == 8 ? Operation::CyclePhoneCamera : i == 10 ? Operation::ToggleFriendlyFire :
                     i == 11 ? Operation::ToggleInfiniteAmmo :
-                    i == 12 ? Operation::ToggleCloneRevive : Operation::CycleMenuShortcut;
+                    i == 12 ? Operation::ToggleCloneRevive :
+                    i == 13 ? Operation::ToggleClassicWalk : Operation::CycleMenuShortcut;
                 expect(command && command->operation == expected, "Root action must match the selected label.");
             } else {
-                expect(!command && menu.IsOnTestingPage() == (i == 14), "Only Testing enables live control.");
+                expect(!command && menu.IsOnTestingPage() == (i == 15), "Only Testing enables live control.");
                 view.cameraSelected = !view.cameraSelected;
                 menu.Update(view);
                 const auto page = menu.Layout();
@@ -1500,7 +1501,7 @@ void test_solo_camera_and_testing() {
     view.clones[1].state = coop_menu::SlotState::Active;
     menu.Update(view);
     menu.Handle(Action::Open);
-    for (int i = 0; i < 14; ++i) menu.Handle(Action::Down);
+    for (int i = 0; i < 15; ++i) menu.Handle(Action::Down);
     menu.Handle(Action::Select);
     menu.Handle(Action::Down);
     const auto control = menu.Handle(Action::Select);
@@ -1726,6 +1727,9 @@ void test_health_bars() {
     expect(coop_menu::View{}.ammoDisplay && !coop_menu::View{}.infiniteAmmo, "Default ammo settings.");
     expect(load_health_bars(path) == Mode::Both, "Missing config defaults to Both.");
     std::ofstream(path) << "friendly_fire = on\nclone_revive = auto\n";
+    expect(save_coop_setting(path, "classic_walk", "on") && coop_setting_is(path, "classic_walk", "on") &&
+           save_coop_setting(path, "classic_walk", "off") && coop_setting_is(path, "classic_walk", "off"),
+           "Classic Walk setting round-trips.");
     expect(save_coop_setting(path, "ammo_display", "off") && save_coop_setting(path, "infinite_ammo", "on") &&
            coop_setting_is(path, "ammo_display", "off") && coop_setting_is(path, "infinite_ammo", "on"),
            "Both ammo preferences round-trip in a legacy file.");
@@ -2377,6 +2381,15 @@ void test_exclusive_driver_guard() {
                !driver_released_throttle(34, 24),
                "Task refresh, acceleration and braking do not trigger the neutral steering reset.");
     }
+    expect(movement_lookahead(true, true) == 9.0f &&
+           movement_lookahead(true, false) == 4.5f &&
+           movement_lookahead(false, true) == 4.5f &&
+           movement_lookahead(false, false) == 4.5f,
+           "Only Classic Walk sprints use a longer path.");
+    expect(!coop_menu::View{}.classicWalk &&
+           desired_walk_pace(0.2f, false, true) == 1.0f &&
+           desired_walk_pace(1.0f, true, true) == 3.0f,
+           "Classic Walk is opt-in and explicit sprint takes priority.");
     expect(desired_walk_pace(0.10f, false, false) < 0.50f &&
            desired_walk_pace(1.0f, false, false) == 2.0f &&
            desired_walk_pace(1.0f, false, true) == 1.0f &&

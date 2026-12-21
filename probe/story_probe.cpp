@@ -3989,6 +3989,10 @@ void restore_solo(Ref player, bool clearTasks, PlayerAimPose& pose, ProtagonistC
     camera.update_clone_session(true, false);
 }
 
+constexpr float movement_lookahead(bool classic, bool sprint) {
+    return classic && sprint ? 9.0f : 4.5f;
+}
+
 float desired_walk_pace(float inputMag, bool sprint, bool walk) {
     if (sprint) return 3.0f;
     if (walk) return 1.0f;
@@ -4066,6 +4070,7 @@ void run(void*) {
     auto menuShortcut = coop_shortcuts::parse(load_coop_setting(coopIni, coop_shortcuts::setting));
     auto phoneCameraMode = coop_phone::parse(load_coop_setting(coopIni, coop_phone::setting));
     bool ammoDisplay = !coop_setting_is(coopIni, "ammo_display", "off");
+    bool classicWalk = coop_setting_is(coopIni, "classic_walk", "on");
     bool infiniteAmmo = coop_setting_is(coopIni, "infinite_ammo", "on");
     PlayerIndicators indicators;
     auto loggedMode = healthBars;
@@ -4922,6 +4927,7 @@ void run(void*) {
                 view.healthBars = healthBars;
                 view.ammoDisplay = ammoDisplay;
                 view.infiniteAmmo = infiniteAmmo;
+                view.classicWalk = classicWalk;
                 view.friendlyFireEnabled = friendlyFireEnabled;
                 view.autoReviveClones = autoReviveClones;
                 view.testingEnabled = testingEnabled;
@@ -5067,6 +5073,11 @@ void run(void*) {
                         ammoDisplay = !ammoDisplay;
                         if (!save_coop_setting(coopIni, "ammo_display", ammoDisplay ? "on" : "off"))
                             set_status("Ammo Display changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleClassicWalk:
+                        classicWalk = !classicWalk;
+                        if (!save_coop_setting(coopIni, "classic_walk", classicWalk ? "on" : "off"))
+                            set_status("Classic Walk changed, save failed");
                         break;
                     case coop_menu::Operation::ToggleInfiniteAmmo:
                         infiniteAmmo = !infiniteAmmo;
@@ -7377,7 +7388,7 @@ void run(void*) {
                 dx /= length;
                 dy /= length;
                 const float heading = wrap_rad(std::atan2(-dx, dy));
-                const float targetPace = desired_walk_pace(inputMag, in.sprint, in.walk);
+                const float targetPace = desired_walk_pace(inputMag, in.sprint, in.walk || classicWalk);
                 const float paceAlpha = 1.0f - std::exp(-(targetPace > c.smoothedPace ? 12.0f : 16.0f) * dt);
                 c.smoothedPace = c.wasMoving
                     ? (c.smoothedPace + (targetPace - c.smoothedPace) * paceAlpha)
@@ -7385,9 +7396,9 @@ void run(void*) {
 
                 if (mode == MoveMode::Anim && hasWalkTask) {
                     if (refresh_walk_task(c, heading, targetPace, tNow)) {
-                        // Keep the navmesh target close (4.5 m) so it stays on the local navmesh
-                        // near walls/curbs/vehicles instead of projecting inside obstacles.
-                        const Vec3 dest{cpos.x + dx * 4.5f, cpos.y + dy * 4.5f, cpos.z};
+                        // Avoid approaching the end of a short path while sprinting.
+                        const float reach = movement_lookahead(classicWalk, in.sprint);
+                        const Vec3 dest{cpos.x + dx * reach, cpos.y + dy * reach, cpos.z};
                         const bool reverse = c.wasMoving && c.lastTaskHdgRad >= 0.0f &&
                             angle_diff_rad(heading, c.lastTaskHdgRad) > 1.2f;
                         if (reverse && hasStraightWalkTask) {
@@ -7403,7 +7414,7 @@ void run(void*) {
                     if (hasDesHeading) A::SET_PED_DESIRED_HEADING(c.actor, heading);
                     if (hasDesBlend) A::SET_PED_DESIRED_MOVE_BLEND_RATIO(c.actor, c.smoothedPace);
                 } else {
-                    const float speed = (in.sprint ? 6.5f : 2.4f) * inputMag;
+                    const float speed = classicWalk && !in.sprint ? 1.2f : (in.sprint ? 6.5f : 2.4f) * inputMag;
                     const Vec3 next{cpos.x + dx * speed * dt, cpos.y + dy * speed * dt, cpos.z};
                     teleport_ped_safe(c.actor, next);
                     if (hasHeading) A::SET_ENTITY_HEADING(c.actor, heading);
