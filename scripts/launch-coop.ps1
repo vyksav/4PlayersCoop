@@ -125,6 +125,8 @@ if ($config -and $config.launch) {
     if ($launch.dlssPreset) { $env:LARP_DLSS_PRESET = [string]$launch.dlssPreset }
     if ($null -ne $launch.ultrawide) { $env:LARP_ULTRAWIDE = if ($launch.ultrawide) { '1' } else { '0' } }
     if ($launch.rt) { $env:LARP_RT = [string]$launch.rt }
+    if ($null -ne $launch.lazyPipelines) { $env:LARP_LAZY_PIPELINES = if ($launch.lazyPipelines) { '1' } else { '0' } }
+    if ($launch.prepareMode) { $env:LARP_PREPARE_MODE = [string]$launch.prepareMode }
     if ($launch.useMfgUnlocker -and $env:LARP_STREAMLINE_DIR) {
         $mfgCandidates = @()
         if ($launch.mfgUnlocker) {
