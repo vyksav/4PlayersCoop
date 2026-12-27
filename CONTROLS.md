@@ -77,6 +77,11 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 
 ## P2–P4 Controller
 
+Enable **P2-P4 Classic Walk** in the co-op menu to walk at a fixed pace even at full stick deflection.
+Hold **L3** or **A / Cross** to sprint. This also makes keyboard movement walk by default (hold **Shift** to sprint).
+The setting persists in `coop.ini` (`classic_walk = on`). Turn it off to restore analog pace.
+P1 and driving controls are unchanged.
+
 | Action | Xbox | PlayStation |
 | --- | --- | --- |
 | Move / adjust pace | Left stick | Left stick |

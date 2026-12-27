@@ -2,6 +2,12 @@
 
 All notable changes to 4PlayersCoop are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Optional **P2-P4 Classic Walk** setting for walking at full stick deflection while keeping explicit sprint controls. While enabled, sprinting uses a longer movement target to prevent repeated slowing. The option defaults to off and persists in `coop.ini`.
+
 ## [2.1.0]
 
 Stable release for VODKA v0.7.3. Includes the gameplay changes tested in v2.0.3-beta and v2.0.4.
