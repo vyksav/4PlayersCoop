@@ -4,25 +4,28 @@ param(
     [switch]$SeriesX,
     [switch]$Demo,
     [switch]$Check,
-    [string]$GameDir
+    [string]$GameDir,
+    [switch]$Legacy
 )
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 $runtime = Join-Path $root 'runtime'
 $shvi = Join-Path $runtime 'shvi'
-$coopExe = Join-Path $root 'vodka-coop.exe'
+$hostName = if ($Legacy) { 'vodka-coop-legacy.exe' } else { 'vodka-coop.exe' }
+$coopExe = Join-Path $root $hostName
 $manifest = Join-Path $root 'SHA256SUMS.txt'
 $provenancePath = Join-Path $root 'PROVENANCE.json'
 
 if (-not (Test-Path -LiteralPath $provenancePath -PathType Leaf)) {
-    throw "Missing PROVENANCE.json in $root. Extract the complete 4PlayersCoop Windows ZIP into your VODKA v0.7.3 folder."
+    $base = if ($Legacy) { 'Vodka Legacy v0.8.11' } else { 'VODKA v0.7.3' }
+    throw "Missing PROVENANCE.json in $root. Extract the complete 4PlayersCoop Windows ZIP into your $base folder."
 }
 $provenance = Get-Content -Raw -Encoding UTF8 -LiteralPath $provenancePath | ConvertFrom-Json
 if ($provenance.abi -ne '1.8') { throw 'Expected co-op ABI 1.8' }
 
 $components = @{
-    'vodka-coop.exe' = $coopExe
+    $hostName = $coopExe
     'runtime/shvi/shvi_core.dll' = Join-Path $shvi 'shvi_core.dll'
     'runtime/shvi/plugins/story_probe.asi' = Join-Path $shvi 'plugins\story_probe.asi'
 }
@@ -88,8 +91,11 @@ $cacheDir = if ($config -and $config.paths -and $config.paths.cacheDir) { [strin
             else { Join-Path $vodkaAppData 'cache' }
 $bindingsPath = if ($config -and $config.paths -and $config.paths.bindings) { [string]$config.paths.bindings }
                 else { Join-Path $root 'bindings.ini' }
-$shaderReplaceDir = if ($config -and $config.paths -and $config.paths.shaderReplace) { [string]$config.paths.shaderReplace }
+$shaderReplaceDir = if (-not $Legacy -and $config -and $config.paths -and $config.paths.shaderReplace) { [string]$config.paths.shaderReplace }
                     else { Join-Path $root 'shader-replace' }
+if ($Legacy -and -not (Test-Path -LiteralPath $shaderReplaceDir -PathType Container)) {
+    throw 'Missing shader-replace. Extract vodka-nomesh-v0.8.11-win64.zip first, then the Legacy co-op ZIP.'
+}
 
 $console = if ($SeriesS) { 'series-s' }
            elseif ($SeriesX) { 'series-x' }
@@ -103,6 +109,10 @@ Get-ChildItem Env: | Where-Object Name -Match '^(LARP_|VICTORY_SCRIPTHOOK)' |
     ForEach-Object { Remove-Item "Env:$($_.Name)" }
 
 $env:LARP_GAME_DIR = $resolvedGameDir
+if ($Legacy) {
+    $env:LARP_HOME = $root
+    $env:LARP_ALLOW_NO_RT = '1'
+}
 $env:LARP_DATA_DIR = $dataDir
 $env:LARP_CACHE_DIR = $cacheDir
 if (Test-Path -LiteralPath $bindingsPath -PathType Leaf) { $env:LARP_MNK_BINDINGS = $bindingsPath }
@@ -156,6 +166,10 @@ if ($Demo) {
 $env:VICTORY_SCRIPTHOOK = '1'
 $env:VICTORY_SCRIPTHOOK_DIR = $runtime
 
+if ($Legacy) {
+    Write-Host "4PlayersCoop $($provenance.version) for Vodka Legacy v0.8.11 (Experimental)"
+}
+
 if ($Check) {
     $report = & $coopExe config
     $report
@@ -166,7 +180,9 @@ if ($Check) {
     exit 0
 }
 
-if (Get-Process -Name vodka,vodka-coop,vodka-launcher -ErrorAction SilentlyContinue) {
+$processNames = @('vodka', 'vodka-coop', 'vodka-launcher')
+if ($Legacy) { $processNames += 'vodka-coop-legacy' }
+if (Get-Process -Name $processNames -ErrorAction SilentlyContinue) {
     throw 'Close VODKA and its launcher before starting 4PlayersCoop.'
 }
 
@@ -183,7 +199,7 @@ if ($config -and $config.launch -and $config.launch.streamBudget) {
 $arguments += '--'
 if ($skipIntro) { $arguments += '-skipToIIS' }
 
-Write-Host "4PlayersCoop $($provenance.version) for VODKA v0.7.3 (by @vyksav)"
+if (-not $Legacy) { Write-Host "4PlayersCoop $($provenance.version) for VODKA v0.7.3 (by @vyksav)" }
 Write-Host 'Open Co-op Menu in-game with F8 or LB/L1 + D-pad Left (default controller shortcut)'
 Write-Host "Game:   $title ($console)"
 Write-Host "Data:   $dataDir"

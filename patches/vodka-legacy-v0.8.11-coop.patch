@@ -1,0 +1,741 @@
+diff --git a/apps/larp/src/main.rs b/apps/larp/src/main.rs
+index 2c63b18..c86a6cf 100644
+--- a/apps/larp/src/main.rs
++++ b/apps/larp/src/main.rs
+@@ -21,6 +21,8 @@ mod nvprofile;
+ mod pieces;
+ mod recommend;
+ mod run;
++#[cfg(windows)]
++mod scripthook_host;
+ mod shader;
+ mod subrender;
+ mod translate;
+diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
+index a055b7d..502d412 100644
+--- a/apps/larp/src/run.rs
++++ b/apps/larp/src/run.rs
+@@ -307,6 +307,13 @@ pub fn run(
+     // Start only after setup succeeds, immediately before title code can run.
+     // The guard joins its worker before the mapped image is released.
+     let _title_watchdog = quiet_title_watchdog(image.base(), &original_hash);
++    #[cfg(windows)]
++    crate::scripthook_host::start(
++        title_dir,
++        image.base(),
++        u64::from(image.info().size_of_image),
++        image.info().timestamp,
++    );
+     // SAFETY: imports are bound; from here on we run title code.
+     let main =
+         unsafe { image.clone().spawn_main(dlls, larp_hle::modules::placement::title_thread)? };
+diff --git a/apps/larp/src/scripthook_host.rs b/apps/larp/src/scripthook_host.rs
+new file mode 100644
+index 0000000..0ff69d6
+--- /dev/null
++++ b/apps/larp/src/scripthook_host.rs
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++use std::ffi::c_void;
++use std::os::windows::ffi::OsStrExt;
++use std::path::{Path, PathBuf};
++
++const SUPPORTED_TIMESTAMP: u32 = 1_794_606_036;
++const DLL_LOAD_DIR_AND_DEFAULT_DIRS: u32 = 0x1100;
++
++#[repr(C)]
++struct TitleInfo {
++    struct_size: u32,
++    version: u32,
++    image_base: *mut c_void,
++    image_size: u64,
++    exe_path: *const u16,
++}
++
++const _: () = assert!(std::mem::size_of::<TitleInfo>() == 32);
++type HostedStart = unsafe extern "C" fn(*const TitleInfo) -> i32;
++
++#[link(name = "kernel32")]
++unsafe extern "system" {
++    fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
++    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
++    fn FreeLibrary(module: *mut c_void) -> i32;
++}
++
++fn folder() -> std::io::Result<PathBuf> {
++    if let Some(dir) = std::env::var_os("VICTORY_SCRIPTHOOK_DIR").filter(|v| !v.is_empty()) {
++        return PathBuf::from(dir).canonicalize();
++    }
++    let exe = std::env::current_exe()?;
++    exe.with_file_name("..").join("scripthook").canonicalize()
++}
++
++fn wide(path: &Path) -> Vec<u16> {
++    path.as_os_str().encode_wide().chain([0]).collect()
++}
++
++/// Start the locally installed trainer core once the supported image is mapped
++/// and bound, before the title runs. When disabled, perform no filesystem work.
++pub(crate) fn start(title_dir: &Path, base: usize, size: u64, timestamp: u32) {
++    if std::env::var_os("VICTORY_SCRIPTHOOK").as_deref() != Some("1".as_ref()) {
++        return;
++    }
++    if timestamp != SUPPORTED_TIMESTAMP {
++        eprintln!("ScriptHook VI skipped: unsupported title timestamp {timestamp}.");
++        return;
++    }
++    let paths = || -> std::io::Result<_> {
++        let game = title_dir.canonicalize()?;
++        let root = folder()?;
++        let shvi = root.join("shvi").canonicalize()?;
++        let dll = shvi.join("shvi_core.dll").canonicalize()?;
++        if root.starts_with(&game) || !shvi.starts_with(&root) || !dll.starts_with(&shvi) {
++            return Err(std::io::Error::other(
++                "ScriptHook VI must be outside the game folder",
++            ));
++        }
++        Ok((root, dll))
++    };
++    let (root, dll) = match paths() {
++        Ok(paths) => paths,
++        Err(error) => {
++            eprintln!("ScriptHook VI skipped: {error}.");
++            return;
++        }
++    };
++
++    // SAFETY: the absolute path is nul-terminated and all loader arguments are valid.
++    let module = unsafe {
++        LoadLibraryExW(
++            wide(&dll).as_ptr(),
++            std::ptr::null_mut(),
++            DLL_LOAD_DIR_AND_DEFAULT_DIRS,
++        )
++    };
++    if module.is_null() {
++        eprintln!(
++            "ScriptHook VI could not load the local core: {}.",
++            std::io::Error::last_os_error()
++        );
++        return;
++    }
++    // SAFETY: this is a live module and the export name is a C string.
++    let entry = unsafe { GetProcAddress(module, c"victory_on_title_mapped".as_ptr().cast()) };
++    if entry.is_null() {
++        // SAFETY: no exported function has been called and this is our loader reference.
++        unsafe { FreeLibrary(module) };
++        eprintln!("ScriptHook VI skipped: the local core has no hosted startup export.");
++        return;
++    }
++
++    // The fake title path selects the local shvi directory. Keep it for the
++    // life of the process, including any deferred initialization by the core.
++    let path = Box::leak(wide(&root.join("game_scarlett_master.exe")).into_boxed_slice());
++    let info = TitleInfo {
++        struct_size: std::mem::size_of::<TitleInfo>() as u32,
++        version: 1,
++        image_base: base as *mut c_void,
++        image_size: size,
++        exe_path: path.as_ptr(),
++    };
++    // SAFETY: the named export has the published hosted ABI. The caller keeps
++    // the bound image mapped throughout execution. Keep the loaded DLL alive
++    // because hosted startup may have started a worker or installed callbacks.
++    let result = unsafe { std::mem::transmute::<*const c_void, HostedStart>(entry)(&info) };
++    if result == 0 {
++        eprintln!(
++            "ScriptHook VI accepted hosted startup. See the local shvi.log for initialization."
++        );
++    } else {
++        eprintln!(
++            "ScriptHook VI rejected hosted startup with code {result}. Continuing the title."
++        );
++    }
++}
+diff --git a/crates/larp-hle/src/fov.rs b/crates/larp-hle/src/fov.rs
+index 2ca0f8e..be34539 100644
+--- a/crates/larp-hle/src/fov.rs
++++ b/crates/larp-hle/src/fov.rs
+@@ -159,6 +159,10 @@ unsafe extern "C" fn making_viewport(regs: *mut Regs) {
+     }
+ }
+ 
++fn reserve_for_coop(hosted: Option<&std::ffi::OsStr>) -> bool {
++    hosted == Some("1".as_ref())
++}
++
+ /// Redirects the call that makes the main viewport, if the image is build
+ /// 1.0.2.1 (`blake3_hex`).
+ ///
+@@ -169,6 +173,10 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
+         tracing::warn!("field of view: not for this build, the FOV options do nothing");
+         return;
+     }
++    if reserve_for_coop(std::env::var_os("VICTORY_SCRIPTHOOK").as_deref()) {
++        tracing::info!("COOP camera: scene publisher reserved for SHVI; FOV override inactive");
++        return;
++    }
+     // SAFETY: the caller's promise; the bytes are checked to be that call first.
+     match unsafe { callhook::redirect_call(base + VIEWPORT_CALL_SITE, base + VIEWPORT_FROM_FRAME, making_viewport) } {
+         Ok(()) => {
+@@ -184,6 +192,13 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn only_coop_reserves_scene_publication() {
++        assert!(reserve_for_coop(Some("1".as_ref())));
++        assert!(!reserve_for_coop(None));
++        assert!(!reserve_for_coop(Some("0".as_ref())));
++    }
++
+     fn horizontal_at_16_by_9(vertical: f32) -> f32 {
+         (2.0 * ((vertical.to_radians() / 2.0).tan() * 16.0 / 9.0).atan()).to_degrees()
+     }
+diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
+index 38c93ec..65ffcf1 100644
+--- a/crates/larp-hle/src/modules/gameinput.rs
++++ b/crates/larp-hle/src/modules/gameinput.rs
+@@ -24,8 +24,15 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
+ use super::xgameruntime::{HRESULT, S_OK};
+ use crate::{HleExport, HleModule};
+ 
++mod coop_input;
+ pub mod mouse;
+ mod haptics;
++
++fn coop_enabled() -> bool {
++    static ENABLED: LazyLock<bool> =
++        LazyLock::new(|| std::env::var_os("VICTORY_SCRIPTHOOK").as_deref() == Some("1".as_ref()));
++    *ENABLED
++}
+ mod taps;
+ mod playstation;
+ mod ps5_trigger;
+@@ -811,9 +818,132 @@ struct Slot {
+     history: VecDeque<Ref>,
+ }
+ 
++// Only filter P1 after routing and keyboard mapping. The plugin still receives
++// each physical pad unchanged for menu navigation and independent clone input.
++#[derive(Default)]
++struct BoardingButton {
++    held: bool,
++    consumed: bool,
++}
++
++fn coop_gameplay(pad: &mut PadState, button: &mut BoardingButton, redirect: bool, menu: bool) -> bool {
++    let down = pad.buttons & Y != 0;
++    let pressed = down && !button.held;
++    button.held = down;
++    button.consumed = down && (button.consumed || redirect);
++    if button.consumed {
++        pad.buttons &= !Y;
++    }
++    if menu {
++        pad.buttons &= !(A | B | UP | DOWN | LEFT | RIGHT | LEFT_SHOULDER | RIGHT_SHOULDER);
++    }
++    redirect && pressed
++}
++
++fn kb_pause_button(keys: &[KeyState]) -> u32 {
++    if keys.iter().any(|k| matches!(k.virtual_key, 0x1b | 0x50)) { MENU } else { 0 }
++}
++
++fn apply_coop_camera_route(
++    gameplay: &mut PadState,
++    raw_pads: &[Option<PadState>; PADS],
++    cam_route: Option<coop_input::Route>,
++    kb_look: Option<PadState>,
++) {
++    let Some(cam) = cam_route else { return };
++    gameplay.buttons &= !RIGHT_STICK;
++    match cam {
++        coop_input::Route::Controller(slot) => {
++            let src = raw_pads.get(slot).and_then(|p| *p).unwrap_or_default();
++            gameplay.right_x = src.right_x;
++            gameplay.right_y = src.right_y;
++            if src.buttons & RIGHT_STICK != 0 {
++                gameplay.buttons |= RIGHT_STICK;
++            }
++        }
++        coop_input::Route::Keyboard => {
++            let src = kb_look.unwrap_or_default();
++            gameplay.right_x = src.right_x;
++            gameplay.right_y = src.right_y;
++            if src.buttons & RIGHT_STICK != 0 {
++                gameplay.buttons |= RIGHT_STICK;
++            }
++        }
++        coop_input::Route::Muted => {
++            gameplay.right_x = 0.0;
++            gameplay.right_y = 0.0;
++        }
++    }
++}
++
++#[cfg(test)]
++mod coop_tests {
++    use super::*;
++
++    #[test]
++    fn coop_board_once_and_keep_movement_live() {
++        let mut held = BoardingButton::default();
++        for (redirect, down, expected) in [(false, true, false), (true, true, false), (true, false, false),
++                                           (true, true, true), (true, true, false), (false, false, false)] {
++            let mut p = PadState { left_y: 0.8, buttons: A | UP | if down { Y } else { 0 }, ..Default::default() };
++            assert_eq!(coop_gameplay(&mut p, &mut held, redirect, true), expected);
++            assert_eq!(p.buttons, if down && !redirect { Y } else { 0 });
++            assert_eq!(p.left_y, 0.8);
++        }
++    }
++
++    #[test]
++    fn coop_passenger_press_stays_consumed_until_release() {
++        let mut button = BoardingButton::default();
++        for (redirect, down, request, native) in [
++            (true, true, true, false), (false, true, false, false),
++            (false, true, false, false), (false, false, false, false),
++            (false, true, false, true),
++        ] {
++            let mut p = PadState { buttons: X | if down { Y } else { 0 }, ..Default::default() };
++            assert_eq!(coop_gameplay(&mut p, &mut button, redirect, false), request);
++            assert_eq!(p.buttons, X | if native { Y } else { 0 });
++        }
++    }
++
++    #[test]
++    fn coop_driver_camera_routes_only_look_and_keyboard_can_always_pause() {
++        let p1 = PadState { left_x: 0.5, right_x: -0.9, right_y: 0.4, buttons: A | RIGHT_STICK, ..Default::default() };
++        let p2_driver = PadState {
++            right_x: 0.75,
++            right_y: -0.25,
++            buttons: MENU | VIEW | B | RIGHT_STICK,
++            ..Default::default()
++        };
++        let raw = [Some(p1), Some(p2_driver), None, None];
++        let mut gameplay = p1;
++        apply_coop_camera_route(&mut gameplay, &raw, Some(coop_input::Route::Controller(1)), None);
++        assert_eq!(gameplay.left_x, 0.5);
++        assert_eq!(gameplay.right_x, 0.75);
++        assert_eq!(gameplay.right_y, -0.25);
++        assert_eq!(gameplay.buttons, A | RIGHT_STICK);
++        assert_eq!(gameplay.buttons & (MENU | VIEW | B), 0);
++
++        let kb = PadState { right_x: 0.3, right_y: 0.6, buttons: MENU, ..Default::default() };
++        let mut gameplay_kb = p1;
++        apply_coop_camera_route(&mut gameplay_kb, &raw, Some(coop_input::Route::Keyboard), Some(kb));
++        assert_eq!(gameplay_kb.right_x, 0.3);
++        assert_eq!(gameplay_kb.right_y, 0.6);
++        assert_eq!(gameplay_kb.buttons, A);
++
++        let esc = [KeyState { virtual_key: 0x1b, ..KeyState::default() }];
++        let p_key = [KeyState { virtual_key: 0x50, ..KeyState::default() }];
++        let w_key = [KeyState { virtual_key: b'W', ..KeyState::default() }];
++        assert_eq!(kb_pause_button(&esc), MENU);
++        assert_eq!(kb_pause_button(&p_key), MENU);
++        assert_eq!(kb_pause_button(&w_key), 0);
++    }
++}
++
+ struct State {
+     mapped: bool,
+     taps: [taps::Taps; FALLBACK + 1],
++    boarding: BoardingButton,
+     slots: [Slot; DEVICES],
+     callbacks: Vec<Registration>,
+     /// Asynchronous enumerations, delivered by the next poll.
+@@ -834,6 +964,8 @@ pub struct Hub {
+     /// thread has not set yet: [`RUMBLE_SET`], the low motor's level << 16,
+     /// the high's.
+     rumble: [AtomicU64; PADS],
++    /// Physical pad slots to mirror title slot-0 rumble to in co-op mode.
++    coop_rumble_targets: Mutex<Vec<usize>>,
+     state: Mutex<State>,
+     /// A device callback returned.
+     returned: Condvar,
+@@ -866,10 +998,12 @@ impl Hub {
+             devices: std::array::from_fn(Device::new),
+             rumbler: Mutex::new(source.rumbler()),
+             rumble: [const { AtomicU64::new(0) }; PADS],
++            coop_rumble_targets: Mutex::new(Vec::new()),
+             source: Mutex::new(source),
+             state: Mutex::new(State {
+                 mapped: true,
+                 taps: Default::default(),
++                boarding: BoardingButton::default(),
+                 slots: Default::default(),
+                 callbacks: Vec::new(),
+                 pending: Vec::new(),
+@@ -914,6 +1048,20 @@ impl Hub {
+     /// Sets on the host the motor levels the title asked for since the last
+     /// time, the newest per pad.
+     fn rumble(&self) {
++        if coop_enabled() {
++            let wanted = self.rumble[0].swap(0, Ordering::Relaxed);
++            for slot in 1..PADS {
++                self.rumble[slot].swap(0, Ordering::Relaxed);
++            }
++            if wanted & RUMBLE_SET != 0 {
++                let targets = lock(&self.coop_rumble_targets).clone();
++                let mut rumbler = lock(&self.rumbler);
++                for slot in targets {
++                    rumbler(slot, (wanted >> 16) as u16, wanted as u16);
++                }
++            }
++            return;
++        }
+         for (slot, wanted) in self.rumble.iter().enumerate() {
+             let wanted = wanted.swap(0, Ordering::Relaxed);
+             if wanted & RUMBLE_SET != 0 {
+@@ -929,7 +1077,7 @@ impl Hub {
+     /// Reads the host once; device callbacks run on the calling thread.
+     fn poll(&self) {
+         stats::poll_begins();
+-        let (pads, keys) = {
++        let (mut pads, keys) = {
+             let asked = Instant::now();
+             let mut source = lock(&self.source);
+             let wait = asked.elapsed();
+@@ -947,13 +1095,61 @@ impl Hub {
+             stats::poll_host(wait, typed.elapsed());
+             (pads, keys)
+         };
++        let coop = coop_enabled();
++        let mut route = None;
++        let mut cam_route = None;
++        let raw_pads = pads;
++        if coop {
++            let (p1_route, driver_cam) = coop_input::exchange(&pads);
++            route = p1_route;
++            cam_route = driver_cam;
++            {
++                let mut targets = lock(&self.coop_rumble_targets);
++                targets.clear();
++                match route {
++                    Some(coop_input::Route::Controller(i)) => targets.push(i),
++                    Some(coop_input::Route::Keyboard | coop_input::Route::Muted) => {}
++                    None => {
++                        if let Some(i) = pads.iter().position(Option::is_some) {
++                            targets.push(i);
++                        }
++                    }
++                }
++                if let Some(coop_input::Route::Controller(slot)) = cam_route
++                    && !targets.contains(&slot)
++                {
++                    targets.push(slot);
++                }
++            }
++            static LAST: AtomicU32 = AtomicU32::new(u32::MAX);
++            let mask = pads
++                .iter()
++                .enumerate()
++                .fold(0u32, |m, (i, p)| m | (u32::from(p.is_some()) << i));
++            let selected = match route {
++                None => 0,
++                Some(coop_input::Route::Keyboard) => 1,
++                Some(coop_input::Route::Muted) => 2,
++                Some(coop_input::Route::Controller(i)) => 3 + i as u32,
++            };
++            let state = (selected << 8) | mask;
++            if LAST.swap(state, Ordering::Relaxed) != state {
++                eprintln!("COOP input: connected={mask:04b} P1={route:?}");
++            }
++            if let Some(r) = route {
++                r.apply(&mut pads);
++            }
++        }
+         #[cfg(feature = "diagnostics")]
+         let keys = record_keys(keys);
+         let keys = perf_key(keys);
+         // Neutralise mapped mouse buttons as well as host keys/pads while
+         // the settings overlay or pipeline prewarm owns input.
+         let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
+-        let events = self.state().poll(&self.devices, pads, keys, blocked);
++        let pad_only = route.is_some_and(|r| r != coop_input::Route::Keyboard);
++        let events = self
++            .state()
++            .poll(&self.devices, pads, keys, blocked, pad_only, raw_pads, cam_route);
+         stats::polled();
+         self.deliver(events);
+     }
+@@ -1000,6 +1196,9 @@ impl State {
+         mut pads: [Option<PadState>; PADS],
+         mut keys: Vec<KeyState>,
+         blocked: bool,
++        pad_only: bool,
++        raw_pads: [Option<PadState>; PADS],
++        cam_route: Option<coop_input::Route>,
+     ) -> Vec<Event> {
+         let now = now();
+         let mut events = std::mem::take(&mut self.pending);
+@@ -1007,26 +1206,70 @@ impl State {
+             pads = pads.map(|p| p.map(|_| PadState::default()));
+             keys.clear();
+         }
++        let coop = coop_enabled();
++        let coop_menu = coop && std::env::var_os("LARP_COOP_MENU_OPEN").as_deref() == Some("1".as_ref());
++        let raw_keys = keys;
++        let allow_kb_full = !coop || !pad_only;
++        let mut keys = if allow_kb_full { raw_keys.clone() } else { Vec::new() };
+         let any_pad = pads.iter().any(Option::is_some);
+-        let mapped = !blocked && maps_keys();
++        let mapped = !blocked && allow_kb_full && maps_keys();
+         if std::mem::replace(&mut self.mapped, mapped) != mapped {
+             // Relative mouse packets received during the other device's turn
+             // must not all become one turn of the camera on hand-off.
+             mouse::discard_motion();
+         }
+         let typed = if mapped { fallback(&keys) } else { PadState::default() };
++        let kb_look = if mapped {
++            Some(typed)
++        } else if coop && !blocked && !coop_menu && cam_route == Some(coop_input::Route::Keyboard) {
++            let mut look = mouse::mnk_pad(&[]);
++            look.buttons = 0;
++            look.left_x = 0.0;
++            look.left_y = 0.0;
++            look.left_trigger = 0.0;
++            look.right_trigger = 0.0;
++            if raw_keys.iter().any(|k| k.virtual_key == b'C') {
++                look.buttons |= RIGHT_STICK;
++            }
++            Some(look)
++        } else {
++            None
++        };
+         let capture = mapped && mouse::mouse_captured();
+         let fallback = (!any_pad).then(PadState::default);
++        let redirect = coop && std::env::var_os("LARP_COOP_PASSENGER_REDIRECT").as_deref() == Some("1".as_ref());
+         for (slot, pad) in pads.into_iter().chain([fallback]).enumerate() {
+             // The keyboard also presses every connected pad: hosts list
+             // pads that press nothing (a keyboard's analog-joystick
+             // interface, a virtual copy of a pad), and with one listed the
+             // stand-in is gone, so a title waiting on "its" pad (at its
+             // start screen) never heard the keyboard.
+-            let keys = self.taps[slot].poll(typed, capture && pad.is_some(), now);
+-            let pad = pad.map(|p| with_keys(p, &keys));
++            let pad_keys = self.taps[slot].poll(typed, capture && pad.is_some(), now);
++            let mut pad = pad.map(|p| with_keys(p, &pad_keys));
++            if coop && slot == 0 {
++                if let Some(gameplay) = pad.as_mut() {
++                    if coop_input::passenger_combat() {
++                        gameplay.left_trigger = 0.0;
++                        gameplay.right_trigger = 0.0;
++                        keys.retain(|key| !matches!(key.virtual_key, 0x01 | 0x02));
++                    }
++                    if !allow_kb_full && !blocked && !coop_menu {
++                        gameplay.buttons |= kb_pause_button(&raw_keys);
++                    }
++                    if !blocked && !coop_menu {
++                        apply_coop_camera_route(gameplay, &raw_pads, cam_route, kb_look);
++                    }
++                    if coop_gameplay(gameplay, &mut self.boarding, redirect, coop_menu) {
++                        // SAFETY: Windows supports process environment changes across threads.
++                        unsafe { std::env::set_var("LARP_COOP_PASSENGER_REQUEST", "1") };
++                    }
++                }
++            }
+             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
+         }
++        if coop_menu {
++            keys.retain(|k| !matches!(k.virtual_key, 0x08 | 0x0d | 0x25..=0x28));
++        }
+         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+         events
+     }
+diff --git a/crates/larp-hle/src/modules/gameinput/coop_input.rs b/crates/larp-hle/src/modules/gameinput/coop_input.rs
+new file mode 100644
+index 0000000..c170287
+--- /dev/null
++++ b/crates/larp-hle/src/modules/gameinput/coop_input.rs
+@@ -0,0 +1,161 @@
++//! In-process input page shared with the co-op plugin. The host owns the
++//! hardware snapshot and the plugin chooses which source the title sees.
++
++use super::{PADS, PadState};
++use std::sync::LazyLock;
++use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
++
++#[cfg(windows)]
++const ADDRESS: usize = 0x5A52_434F_0000;
++#[cfg(windows)]
++const MAGIC: u32 = 0x504F_4F43;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum Route {
++    Keyboard,
++    Muted,
++    Controller(usize),
++}
++
++impl Route {
++    fn decode(value: u32) -> Option<Self> {
++        match value {
++            1 => Some(Self::Keyboard),
++            2 => Some(Self::Muted),
++            3..=6 => Some(Self::Controller((value - 3) as usize)),
++            _ => None,
++        }
++    }
++
++    pub(super) fn apply(self, pads: &mut [Option<PadState>; PADS]) {
++        let reading = match self {
++            Self::Controller(slot) => pads[slot],
++            Self::Keyboard | Self::Muted => None,
++        };
++        // Preserve the title's device even during a reassignment or disconnect.
++        *pads = [Some(reading.unwrap_or_default()), None, None, None];
++    }
++}
++
++#[repr(C)]
++struct PadReading {
++    buttons_and_sticks: AtomicU64,
++    look: AtomicU32,
++}
++
++#[repr(C)]
++struct Page {
++    magic: AtomicU32,
++    version: AtomicU32,
++    route: AtomicU32,
++    sequence: AtomicU32,
++    connected: AtomicU32,
++    pads: [PadReading; PADS],
++    camera_route: AtomicU32,
++    passenger_combat: AtomicU32,
++}
++
++const _: () = {
++    assert!(std::mem::size_of::<Page>() == 96);
++    assert!(std::mem::offset_of!(Page, pads) == 24);
++    assert!(std::mem::offset_of!(Page, camera_route) == 88);
++    assert!(std::mem::offset_of!(Page, passenger_combat) == 92);
++};
++
++static PAGE: LazyLock<Option<&'static Page>> = LazyLock::new(map);
++
++#[cfg(windows)]
++fn map() -> Option<&'static Page> {
++    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
++
++    if std::env::var_os("VICTORY_SCRIPTHOOK").as_deref() != Some("1".as_ref()) {
++        return None;
++    }
++    // SAFETY: the address is a reserved convention shared with the plugin.
++    // VirtualAlloc fails if the address is occupied. The page is kept for
++    // the life of the process and contains only aligned atomic integers.
++    let page = unsafe { VirtualAlloc(ADDRESS as *const _, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
++    if page as usize != ADDRESS {
++        return None;
++    }
++    // SAFETY: the newly committed page is writable and zero-initialized.
++    let page = unsafe { &*page.cast::<Page>() };
++    page.version.store(1, Ordering::Relaxed);
++    page.magic.store(MAGIC, Ordering::Release);
++    Some(page)
++}
++
++#[cfg(not(windows))]
++fn map() -> Option<&'static Page> {
++    None
++}
++
++pub(super) fn passenger_combat() -> bool {
++    (*PAGE).is_some_and(|page| page.passenger_combat.load(Ordering::Acquire) != 0)
++}
++
++fn pack(pad: PadState) -> (u64, u32) {
++    let stick = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16 as u16;
++    let trigger = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
++    let combined = u64::from(pad.buttons & 0xFFFF)
++        | (u64::from(trigger(pad.left_trigger)) << 16)
++        | (u64::from(trigger(pad.right_trigger)) << 24)
++        | (u64::from(stick(pad.left_x)) << 32)
++        | (u64::from(stick(pad.left_y)) << 48);
++    let look = u32::from(stick(pad.right_x)) | (u32::from(stick(pad.right_y)) << 16);
++    (combined, look)
++}
++
++pub(super) fn exchange(pads: &[Option<PadState>; PADS]) -> (Option<Route>, Option<Route>) {
++    let Some(page) = *PAGE else {
++        return (None, None);
++    };
++    page.sequence.fetch_add(1, Ordering::SeqCst);
++    let mut connected = 0;
++    for (index, pad) in pads.iter().enumerate() {
++        if let Some(pad) = pad {
++            connected |= 1 << index;
++            let (combined, look) = pack(*pad);
++            page.pads[index].buttons_and_sticks.store(combined, Ordering::SeqCst);
++            page.pads[index].look.store(look, Ordering::SeqCst);
++        }
++    }
++    page.connected.store(connected, Ordering::SeqCst);
++    page.sequence.fetch_add(1, Ordering::SeqCst);
++    (
++        Route::decode(page.route.load(Ordering::Acquire)),
++        Route::decode(page.camera_route.load(Ordering::Acquire)),
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn exposes_only_the_selected_source_on_the_title_slot() {
++        let main = PadState { buttons: 4, ..Default::default() };
++        let other = PadState { buttons: 32, ..Default::default() };
++        let host = [Some(main), None, Some(other), None];
++        let mut pads = host;
++        Route::Controller(2).apply(&mut pads);
++        assert_eq!(pads, [Some(other), None, None, None]);
++        for route in [Route::Keyboard, Route::Muted, Route::Controller(3)] {
++            let mut pads = host;
++            route.apply(&mut pads);
++            assert_eq!(pads, [Some(PadState::default()), None, None, None]);
++        }
++    }
++
++    #[test]
++    fn serializes_the_gamepad_protocol() {
++        let reading = PadState {
++            buttons: 0x1020, left_trigger: 1.0, left_x: -1.0, right_y: 1.0,
++            ..Default::default()
++        };
++        assert_eq!(pack(reading), (0x0000_8001_00ff_1020, 0x7fff_0000));
++        assert_eq!(Route::decode(0), None);
++        assert_eq!(Route::decode(6), Some(Route::Controller(3)));
++        assert_eq!(Route::decode(7), None);
++    }
++}
+diff --git a/crates/larp-hle/src/modules/gameinput/mouse.rs b/crates/larp-hle/src/modules/gameinput/mouse.rs
+index 5e5e7b9..ad9d5fa 100644
+--- a/crates/larp-hle/src/modules/gameinput/mouse.rs
++++ b/crates/larp-hle/src/modules/gameinput/mouse.rs
+@@ -2828,6 +2828,14 @@ pub fn handle_window_message(
+                     tracing::info!(active = next, "mouse: force on-foot mode toggled (F5)");
+                     return true;
+                 } else if wparam == 0x75 /* VK_F6 */ {
++                    // COOP owns F6. Shift+F6 keeps the host cursor capture shortcut.
++                    if super::coop_enabled()
++                        && unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) } >= 0
++                    {
++                        // SAFETY: Windows supports process environment changes across threads.
++                        unsafe { std::env::set_var("LARP_COOP_CAMERA_REQUEST", "1") };
++                        return true;
++                    }
+                     if is_captured() {
+                         if owns_capture(target) {
+                             MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
+@@ -2839,6 +2847,7 @@ pub fn handle_window_message(
+                         return true;
+                     }
+                 } else if wparam == 0x77 /* VK_F8 */
++                    && !super::coop_enabled()
+                     && crate::vehicle::auto_center_hook_active()
+                 {
+                     let next = crate::vehicle::cycle_auto_center();

@@ -23,6 +23,7 @@ probe/build/*
 *.user
 
 # Release archives & local dev helper scripts
+/.legacy-build/
 *.zip
 Probar-*.cmd
 Ver-Estado-Clon.*
