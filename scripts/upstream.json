@@ -1,8 +1,8 @@
 {
   "vodka": [
     "skuza-oss/vodka",
-    "bd9b7c28d36625fc541f960445a4099ea6f001ff",
-    "0c5876c277cf969585b978918566ab002e9af4e5d416c24eca5ad02cd458cdbf"
+    "e71f45ab581e2a6e4562e3dd4413ee72a29add5b",
+    "PENDING_AUDIT_VODKA_0_9_0_ARCHIVE_SHA256"
   ],
   "core-source": [
     "vyksav/4PlayersCoop",
